@@ -1,0 +1,9 @@
+.env
+.claude/
+.vscode/
+.settings*
+__pycache__/ 
+*.pyc
+.repl_demo_history
+logs/
+TO-DO-LIST
