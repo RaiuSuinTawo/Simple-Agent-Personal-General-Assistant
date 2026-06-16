@@ -1,26 +1,26 @@
 # LLM / structured output
-openai>=2.36.0
-instructor>=1.15.1
+openai
+instructor
 pydantic>=2.13.4
-typing_extensions>=4.15.0
+typing_extensions
 
 # CLI / terminal UI
-prompt_toolkit>=3.0.52
-rich>=14.3.4
+prompt_toolkit
+rich
 
 # Tools (web search, HTTP)
-requests>=2.34.0
-tavily-python>=0.7.26
-google-search-results>=2.4.2
+requests
+tavily-python
+google-search-results
 
 # Memory (TF-IDF retrieval + Chinese tokenization)
-scikit-learn>=1.9.0
-jieba>=0.42.1
+scikit-learn
+jieba
 
 # Config
-python-dotenv>=1.2.2
+python-dotenv
 
 # Server (FastAPI + SSE deployment)
-uvicorn[standard]>=0.49.0
-sse-starlette>=3.4.4
+uvicorn[standard]
+sse-starlette
 fastapi
