@@ -15,7 +15,6 @@ from rich.console import Console
 from agent_settings import AgentSettings
 
 
-
 def cmd_list_model(args: list[str]) -> None:
     """显示当前可用的基座模型 | model"""
     SettingsInstance = AgentSettings()
@@ -53,7 +52,7 @@ def cmd_set_api_key(args: list[str]) -> None:
     rprint(f"成功设置了模型 [bold]{', '.join(handled_model_ids)}[/bold] 的API-KEY")
 
 def cmd_chat(args: list[str]) -> None:
-    """与基座大模型进行基本沟通 | chat {your inputs}"""
+    """与基座大模型进行基本沟通 | chat {your prompts}"""
     SettingsInstance = AgentSettings()
     if SettingsInstance.UseModel is None or SettingsInstance.UseModel not in SettingsInstance.AvailableModel:
         rprint(f"[red]基座模型错误！使用 show 命令查看当前基座模型是否有问题[/red]")
@@ -64,8 +63,19 @@ def cmd_chat(args: list[str]) -> None:
         rprint(f"[red]基座模型获取失败！使用 show 命令查看当前基座模型是否有问题[/red]")
         return
     
-    Client.chat(prompt= args[0] if len(args) > 0 else "")
+    Client.chat(message= args[0] if len(args) > 0 else "")
 
+def cmd_agent(args: list[str]) -> None:
+    """[beta] 调用自建的Agent完成用户输入的任务。当前功能测试中，基座模型默认为deepseek-v4-pro，无法更替。 | agent {your prompts}"""
+    SettingsInstance = AgentSettings()
+    Agent = SettingsInstance.GetAgent()
+    Agent.run(query=args[0] if len(args) > 0 else "")
+
+    rprint(f"[green]=========================================================================================[/green]")
+    rprint(f"[green] 最终结果：\n{Agent.blackboard.final_answer} [/green]")
+    rprint(f"[green]=========================================================================================[/green]")
+
+        
 def cmd_clear(args: list[str]) -> None:
     """清空上下文 | clear"""
     print("\033c", end="")
@@ -115,6 +125,7 @@ COMMANDS: dict[str, callable] = {
     "select": cmd_select_model,
     "show": cmd_show_cur_model,
     "chat": cmd_chat,
+    "agent": cmd_agent,
 
     "clear": cmd_clear,
     "help":  cmd_help,

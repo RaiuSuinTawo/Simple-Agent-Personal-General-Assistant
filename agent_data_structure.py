@@ -5,6 +5,7 @@ import json
 import time
 from pydantic import BaseModel, Field
 from typing import Literal
+from memory import MemoryManager
 
 # 数据结构:用类来描述"步骤、错误、预算、黑板"这些 Agent Loop 中使用的概念
 
@@ -104,7 +105,9 @@ class Blackboard:
     budget: Budget          = field(default_factory=Budget)         # 预算(默认新建一个)
     final_answer: Optional[str] = None                              # 最终答案(最后才填上,先是 None)
     degraded: bool = False                                          # 是否"降级收尾"(预算用光时为 True,表示结果可能不完美)
-    execution_trace: list[str] = field(default_factory=list)          # 全部Steps的执行情况描述，包括错误重试和重规划
+    execution_trace: list[str] = field(default_factory=list)        # 全部Steps的执行情况描述，包括错误重试和重规划
+    user: str = "default_user"                                      # 当前Agent的用户        
+    memory_manager: MemoryManager = None                            # 共享记忆模块
 
     def completed_steps(self) -> list[Step]:
         """返回 已完成 的计划步骤"""

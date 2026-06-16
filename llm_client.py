@@ -127,7 +127,11 @@ class LLMClient:
              top_k:int = None,
              tools = None,
              response_model:BaseModel = None,
-             response_format: dict[str, str] = None) -> str: # 返回流式输出的全部内容
+             response_format: dict[str, str] = None) -> str: 
+        # 返回:
+        # 1. 流式: 全部内容(str)
+        # 2. response_model不为空: response_model
+        # 3. response_format不为空，返回ChatCompletionMessage
         
         """调用大语言模型进行思考，并返回其响应。"""
         if isinstance(message, str):

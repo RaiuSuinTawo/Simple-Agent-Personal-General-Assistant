@@ -15,6 +15,8 @@ from openai import pydantic_function_tool
 import inspect
 import json
 from agent_data_structure import StepError
+from memory import MemoryManager, MemoryItem
+import typing
 
 load_dotenv()
 
@@ -40,16 +42,16 @@ def _format_signature(func) -> str:
 
 # 内置工具集，在装饰器中自动记录
 Builtin_Tool_Set = []
-# decorator: function -> tool schema, by Pydantic
-def tool(func):
-    """根据函数签名+类型注解自动生成 OpenAI tool schema,挂在 func.tool_schema 上。"""
+
+def build_tool_schema(func) -> dict:
     sig = inspect.signature(func)
     fields = {
-        n: (p.annotation, ... if p.default is inspect.Parameter.empty else p.default) for n, p in sig.parameters.items()
+        n: (p.annotation if not p.annotation is inspect.Parameter.empty else typing.Any, 
+            ... if p.default is inspect.Parameter.empty else p.default) for n, p in sig.parameters.items()
     }
 
-    ArgsModel = create_model(f"{func.__name__}_Args", **fields)
-    func.tool_schema = {
+    ArgsModel: BaseModel = create_model(f"{func.__name__}_Args", **fields)
+    return {
         "type": "function",
         "function": {
             "name": func.__name__,
@@ -58,6 +60,10 @@ def tool(func):
         }
     }
 
+# decorator: function -> tool schema, by Pydantic
+def tool(func):
+    """根据函数签名+类型注解自动生成 OpenAI tool schema,挂在 func.tool_schema 上。"""
+    func.tool_schema = build_tool_schema(func)
     Builtin_Tool_Set.append(func)
     return func
 
@@ -325,7 +331,7 @@ def finish(response:str):
     一个最终工具，当你确认已经完成了用户交付的任务后，可以调用此工具，将 最终总结、结果 回应给用户。
     """
 
-    print(f"✅ 任务完成，结束：{response}")
+    print("="*20 + f"\n✅ 任务完成：\n{response}\n" + "="*20)
 
     raise Finish(result=f"{response}")
 
@@ -353,6 +359,75 @@ def report_step_error(reason:str, category:str, suggestion:str):
     
     raise StepErrorStop(step_error=error)
 
+class MemoryTool:
+    def __init__(self, memory_manager: MemoryManager = None, user: str = "default_user"):
+        self.memory_manager = memory_manager
+        self.user = user
+
+    def get_all_memory_tools(self):
+        return [self.add_memory, self.search_memory, self.forget_memory]
+
+    def add_memory(self, type:Literal["short_term", "long_term"], content:str, importance:float, kind:Literal["fact","preference","style","event","skill"] = "fact"):
+        """
+        记忆写入工具。当对话中出现值得记住的信息时（用户的个人信息、需求与偏好、关键事实、任务的重要结论、应长期保留的知识或习惯等），调用本工具将其存入记忆，以便后续乃至跨会话使用。
+
+        参数说明：
+            type: 记忆类别，二选一。
+                "short_term": 短期记忆——只服务于当前任务/当前会话的工作记忆，
+                                如对话上下文、中间处理结果、工具返回等临时信息（有容量与过期清理）。
+                "long_term":  长期记忆——需要跨会话长期保留的信息，
+                                如用户身份与偏好、一般性知识与概念、重要经历、技能与习惯等（持久化到文件）。
+            content: 要记住的记忆内容本身，应是一句自洽、可独立理解的陈述。
+            importance: 该条记忆的重要程度，取值范围 0.0~1.0，由你根据信息价值评估给出。数值越大越不易被遗忘；短期记忆被反复检索命中时其重要度会增长，达到阈值后会被自动固化（consolidate）为长期记忆。
+            kind: 记忆的内容类型，用于后续按类型精确检索与注入，从以下枚举中选择最贴切的一项：
+                  "fact":       客观事实类——关于世界或用户的、可被验证的稳定信息，
+                                如"用户就职于某公司""项目使用 Python 3.14"。无法明确归类时的默认选择。
+                  "preference": 偏好/需求类——用户主观的喜好、要求、价值取向，
+                                如"用户偏好开源方案""不喜欢冗长的解释"。
+                  "style":      风格/表达类——仅关于"如何与用户沟通、如何呈现回答"的偏好，
+                                如"用户偏好简洁中文、要点式回答""称呼用户为某某"。
+                                注意：只描述语言/语气/格式等表达方式，不包含具体事实内容。
+                  "event":      经历/事件类——发生过的、带时间属性的具体事件，
+                                如"用户上周完成了记忆模块""昨天讨论过部署方案"。
+                  "skill":      技能/习惯类——用户掌握的能力或固定的行为习惯，
+                                如"用户熟悉前端开发""习惯每天早晨同步进度"。
+        """
+        
+        return self.memory_manager.add_memory(MemoryItem(user=self.user, category=type, content=content, importancy=importance, kind=kind))
+
+    def search_memory(self, query:str, types:list[Literal["short_term", "long_term"]] = None, limit:int=5):
+        """
+        记忆检索工具。当你信息不足、或需要回忆与用户/任务相关的既有信息时，调用本工具按语义相似度从记忆中检索最相关的若干条内容。
+
+        参数说明：
+            query: 检索文本。用一句话或若干关键词描述你想回忆的主题，系统会基于 TF-IDF 语义相似度返回与之最相关的记忆。
+            types: 限定检索的记忆类别列表，可选值 "short_term"（短期）/"long_term"（长期）。为空（None）时默认同时检索短期与长期两类记忆。
+            limit: 每一类记忆返回的最大条数，默认 5，按相关度从高到低排序。
+        """
+        result = self.memory_manager.retrive_memory(query, types, {"user":self.user, "limit":limit})
+        text_return_to_model = "相关记忆内容：\n"
+        for _, memories in result.items():
+            for memory in memories:
+                text_return_to_model += f"-id[{memory.id}]. {memory.content}\n"
+        return text_return_to_model
+
+    def forget_memory(self, strategy:Literal["importance_based", "time_based", "capacity_based"], threshold:float):
+        """
+        记忆遗忘工具。当用户明确要求忘记某类信息，或需要按策略清理冗余/过时记忆时调用本工具，模拟人类大脑的选择性遗忘。遗忘会同时作用于短期与长期记忆。
+
+        参数说明：
+            strategy: 遗忘策略，三选一。
+                "importance_based": 按重要度遗忘——重要度低于 threshold 的记忆将被遗忘。
+                "time_based":       按时间遗忘——存在时长超过 threshold（单位：秒）的记忆将被遗忘。
+                "capacity_based":   按容量遗忘——仅保留优先级最高的 threshold 条记忆，其余被遗忘。
+            threshold: 与所选策略配套的阈值，含义随 strategy 变化：
+                importance_based -> 重要度下限（如 0.1，低于此值的被遗忘）；
+                time_based       -> 过期秒数（如 3600，存在超过该时长的被遗忘）；
+                capacity_based   -> 保留条数（如 20，超出部分按优先级裁剪）。不传时各策略使用各自的内置默认阈值。
+        """
+        return self.memory_manager.forget_memory(strategy, {"user" : self.user, "threshold" : threshold})
+
+
 # =============================================================================================================
 
 class ToolExecutor:
@@ -360,13 +435,23 @@ class ToolExecutor:
     一个工具执行器，统一管理、执行工具
     """
 
-    def __init__(self):
+    def __init__(self, memory_manager:MemoryManager = None, user:str = "default_user"):
         self.tools: Dict[str, Dict[str, Any]] = {}
         self.tool_history: list[list[str]] = []
+        
         for tool in Builtin_Tool_Set:
             self.RegisterTool(tool.__name__, tool)
+        
+        if memory_manager is not None:
+            self.memory_tool = MemoryTool(memory_manager, user)
+            for tool in self.memory_tool.get_all_memory_tools():
+                tool_schema = build_tool_schema(tool)
+                self.RegisterTool(tool.__name__, tool, tool_schema)
+        else:
+            self.memory_tool = None
 
-    def RegisterTool(self, name:str , func:callable, tool_schema:str=None):
+
+    def RegisterTool(self, name:str , func:callable, tool_schema:dict = None):
         """
         向工具集中添加一个工具
         """
@@ -376,7 +461,7 @@ class ToolExecutor:
         self.tools[name] = {
             "description": func.__doc__,
             "func": func,
-            "tool_schema": func.tool_schema
+            "tool_schema": tool_schema or func.tool_schema
         }
     
     def ExecTool(self, name:str, **kwargs):
@@ -406,12 +491,13 @@ class ToolExecutor:
             f"{name}: {info['description']}" for name, info in self.tools.items()
         ])
     
-    def GetToolSchema_OPENAI(self):
+    def GetToolSchema_OPENAI(self, exclude:list[str] = None):
         """
         获取所有可用工具的json schema描述，直接传入OpenAI API
         """
-
-        return [tool["tool_schema"] for _, tool in self.tools.items()]
+        
+        return [tool["tool_schema"] for name, tool in self.tools.items() if not exclude or name not in exclude]
+    
 
         
 # =============================================================================================================
@@ -426,13 +512,13 @@ if __name__ == "__main__":
         pass
 
     # 1. init ToolExecutor
-    toolExecutor = ToolExecutor()
+    toolExecutor = ToolExecutor(MemoryManager())
 
     print("\n### 测试 pydantic ###")
     
     # 2. print all available tools
     print("\n" + "-" * 10 + "可用工具" + "-" * 10)
-    print(toolExecutor.GetAvailableTools())
+    print(toolExecutor.GetToolSchema_OPENAI())
 
     # 3. 逐个工具的单元测试
     print("\n" + "=" * 20 + " 开始单元测试 " + "=" * 20)

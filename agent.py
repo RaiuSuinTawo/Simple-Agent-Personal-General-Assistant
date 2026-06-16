@@ -1,5 +1,5 @@
 import tools
-from tools import ToolExecutor
+from tools import ToolExecutor, tool
 from llm_client import LLMClient
 import memory
 from agent_data_structure import Blackboard, AgentState, Plan, BaseResponse, Step, StepError
@@ -8,10 +8,14 @@ import json
 from pydantic import BaseModel, Field
 from logger import Logger
 from typing import Literal
-
+from memory import MemoryManager, MemoryItem
+import datetime
 from dotenv import load_dotenv
 
 load_dotenv()
+
+def _get_agent_log_domain():
+    return f"AGENT_RUN__{datetime.datetime.now()}"
 
 # Planner规范了返回格式，因为Instructor的包装无法获取ChatCompletion.ToolCalls，只能在返回格式中强行定义ToolCall
 class PlannerResponse(BaseModel):
@@ -24,7 +28,7 @@ class Planner:
     def __init__(self, bb: Blackboard, logger:Logger = None, tool_executor:ToolExecutor = None, is_replan: bool = False, feedback: str = None): 
         # is_replan开关在 Exec 和 Reflect 回路都开启
         # feedback 参数只在 Reflect 回路填入
-        self.refresh(bb, logger, is_replan, feedback)
+        self.refresh(bb, logger, tool_executor, is_replan, feedback)
 
     def run(self) -> Plan:
         if self.logger:
@@ -86,11 +90,16 @@ class Planner:
 
         system_prompt = prompts.PLANNER_PROMPT_TEMPLATE.format(
             question = bb.question,
-            tools = ToolExecutor().GetToolSchema_OPENAI(),
+            tools = self.tool_executor.GetToolSchema_OPENAI(),
             original_plan = bb.original_plan.model_dump_json() if is_replan else None,
             completed_steps = bb.step_results() if is_replan else None,
             failed_step = bb.step_error.id if is_replan else None,
             failure_reason = (feedback or f"step happends {bb.step_error.category} error, the reason is {bb.step_error.reason}, the suggestion for improving is {bb.step_error.suggestion}") if is_replan else None)
+        
+        # 加上记忆相关信息
+        if bb.memory_manager and self.tool_executor.memory_tool:
+            memory_prompt = bb.memory_manager.build_memory_prompt(query=bb.question, user=bb.user, reinforce=False)
+            system_prompt += "\n" + memory_prompt
 
         self.client = LLMClient(system_prompt=system_prompt, response_model=PlannerResponse)
 
@@ -126,6 +135,7 @@ class ReActAgent:
                 return
             
             self.blackboard.execution_trace.append(self._signature_execution_state()+"步骤开始运行")
+            print("="*20 + f"\n{self._signature_execution_state()} 步骤开始运行\n" + "="*20)
             self.messages = [{"role": "user", "content": "现在开始解决【当前步骤】:"}]
             self.step.status = "WORKING"
 
@@ -164,10 +174,11 @@ class ReActAgent:
                 self.step.result.is_done = True
                 self.step.result.result = fe.result
 
-                msg = self._signature_execution_state() + f" 步骤完成！"
+                msg = f"{self._signature_execution_state()} 步骤完成！\n" + "=" * 20
                 if self.logger:
                     self.logger.add(msg)
                 self.blackboard.execution_trace.append(msg)
+                print(msg)
 
             except tools.StepErrorStop as se:
                 self.step.status = "FAILED"
@@ -204,7 +215,12 @@ class ReActAgent:
             tool_history = self.tool_executor.GetToolHistory(),
             current_step = f"{self.step.id}. {self.step.description}",
             success_criteria = self.step.success_criteria
-        ) # + "# EXPECTED JSON OUTPUT SCHEMA:\n" + str(BaseResponse.model_json_schema())
+        ) 
+
+        # 加上记忆相关信息
+        if bb.memory_manager and self.tool_executor.memory_tool :
+            memory_prompt = bb.memory_manager.build_memory_prompt(query=self.step.description, user=bb.user, reinforce=False)
+            system_prompt += "\n" + memory_prompt
 
         self.client = LLMClient(system_prompt=system_prompt, tools=self.tool_executor.GetToolSchema_OPENAI())
 
@@ -306,7 +322,14 @@ class Reflector:
             plan = self.blackboard.plan.model_dump_json(),
             execution_trace = "\n".join(self.blackboard.execution_trace),
             reflect_budget = f"{self.blackboard.budget.reflects_used}/{self.blackboard.budget.max_reflect_rounds}"
-        ) + """
+        )
+        
+        # 加上记忆相关信息
+        if bb.memory_manager:
+            memory_prompt = bb.memory_manager.build_memory_prompt(query=bb.question, user=bb.user, reinforce=False, types=("long_term", ), can_use_memory_tool=False)
+            system_prompt += "\n" + memory_prompt
+
+        system_prompt += """
 Expected Json Output Schema:
 {Schema}
 Example Json Output:
@@ -342,14 +365,21 @@ class Finalizer:
             step_results = "\n".join([step.result.result for step in self.blackboard.plan.steps])
         )
 
+        # 加上记忆相关信息
+        if bb.memory_manager:
+            memory_prompt = bb.memory_manager.build_memory_prompt(query=bb.question, user=bb.user, reinforce=False, types=("long_term", ), can_use_memory_tool=False)
+            system_prompt += "\n" + memory_prompt
+
         self.client = LLMClient(system_prompt=system_prompt)
 
 
 # 组装起整套架构的Agent实例
 class Agent:
-    def __init__(self, tool_executor:ToolExecutor = None, logger:Logger = None):
-        self.tool_executor = tool_executor or ToolExecutor()
-        self.logger = logger
+    def __init__(self, tool_executor:ToolExecutor = None, logger:Logger = None, memory_manager:MemoryManager = None, user:str = "default_user"):
+        self.memory_manager = memory_manager or MemoryManager(user)
+        self.tool_executor = tool_executor or ToolExecutor(self.memory_manager, user)
+        self.logger = logger or Logger(_get_agent_log_domain())
+        self.user = user
 
     def plan(self):
         if not self.planner:
@@ -467,7 +497,7 @@ class Agent:
     def begin(self, question:str = None):
         self.ticks = 0
         self.state = AgentState.PLAN
-        self.blackboard = Blackboard(question=question)
+        self.blackboard = Blackboard(question=question, memory_manager=self.memory_manager, user=self.user)
 
         self.planner = None
         self.executor = None
@@ -523,9 +553,7 @@ if __name__ == "__main__":
     print("\n" + "="*10 + "="*10)
     print(f"your prompt: {sys.argv[1]}")
     print("\n" + "="*10 + "="*10)
-
-    import datetime
     
-    agent = Agent(ToolExecutor(), Logger(f"AGENT_RUN_{datetime.datetime.now()}"))
+    agent = Agent(ToolExecutor(), Logger(f"AGENT_TEST_{datetime.datetime.now()}"))
     agent.run(query=sys.argv[1])
     print(agent.blackboard.final_answer)

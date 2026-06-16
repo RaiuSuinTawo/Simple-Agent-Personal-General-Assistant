@@ -7,6 +7,7 @@ import os
 from rich import print as rprint
 
 from llm_client import LLMClient
+from agent import Agent
 
 def singleton(cls):
     instances = {}
@@ -23,13 +24,14 @@ def singleton(cls):
 class AgentSettings:
     def __init__(self):
         # 配置文件与本模块位于同一目录
-        settings_path = os.path.join(
+        self.settings_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), ".settings.model.json"
         )
-        with open(settings_path, "r", encoding="utf-8") as f:
+        with open(self.settings_path, "r", encoding="utf-8") as f:
             self.model_json_settings = json.load(f)
 
         self.AvailableModel = dict()
+        
         self.UseModel = None
 
         for model_settings in self.model_json_settings["model"]:
@@ -37,9 +39,21 @@ class AgentSettings:
                 "base_url": model_settings["base_url"],
                 "api_key": model_settings["api_key"]
             }
+            
             if self.UseModel is None:
                 self.UseModel = model_settings["model_id"]
 
+        # 当前登录用户，由登录关卡（auth.login_gate）设置；
+        # 作为记忆系统 / Agent 的 user 身份，未登录时为 default_user
+        self.current_user = "default_user"
+        self.current_agent = Agent(user=self.current_user)
+
+    def SetCurrentUser(self, user: str) -> None:
+        """设置当前登录用户身份。"""
+        old_user = self.current_user
+        self.current_user = user or "default_user"
+        if old_user != self.current_user:
+            self.current_agent = Agent(user=self.current_user)
 
     def ListModel(self) -> list[str]:
         return list(self.AvailableModel.keys())
@@ -70,8 +84,10 @@ class AgentSettings:
         
         self.AvailableModel[search_model_id][setting_key] = setting_val
         
-        # self.model_json_settings["model"][]
-        # 尚未将对model setting的修改存盘
+        
+        self.model_json_settings["model"][setting_key] = setting_val
+        with open(self.settings_path, "w", encoding="utf-8") as f:
+            json.dump(self.model_json_settings, f)
         
         return True
     
@@ -85,6 +101,9 @@ class AgentSettings:
                                                                 api_key=self.AvailableModel[model_id]["api_key"],
                                                                 system_prompt="You are a helpful assistant that Chat with human users.")
         return self.AvailableModel[model_id]["instance"]
+    
+    def GetAgent(self) -> Agent:
+        return self.current_agent
 
 if __name__ == "__main__":
     AgentSettings()

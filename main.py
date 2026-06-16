@@ -17,6 +17,8 @@ from prompt_toolkit.styles import Style
 from rich import print as rprint
 
 from commands import COMMANDS
+from auth import login_gate
+from agent_settings import AgentSettings
 
 
 def build_session() -> PromptSession:
@@ -71,16 +73,20 @@ def main() -> None:
     # 清空终端命令行信息
     print("\033c", end="")
 
+    # 进入 REPL 前先过登录关卡，并把登录身份绑定到全局设置
+    user = login_gate()
+    AgentSettings().SetCurrentUser(user)
+
     session = build_session()
     rprint(
-        "[bold green]Demo Agent![/bold green]\n "
+        f"[bold green]Demo Agent![/bold green]  当前用户：[bold]{user}[/bold]\n "
         "输入 [bold]help[/bold] 查看命令，[bold]exit[/bold] 退出。"
     )
 
     while True:
         try:
             # 用 FormattedText 让提示符应用 class:prompt 样式
-            line = session.prompt([("class:prompt", ">>> ")]).strip()
+            line = session.prompt([("class:prompt", f"{user} >>> ")]).strip()
         except KeyboardInterrupt:
             # Ctrl+C 只取消当前行，不退出
             continue
